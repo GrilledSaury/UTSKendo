@@ -2,6 +2,7 @@ const { onCall, onRequest, HttpsError }       = require('firebase-functions/v2/h
 const { onSchedule }                          = require('firebase-functions/v2/scheduler')
 const { initializeApp }                       = require('firebase-admin/app')
 const { getFirestore, Timestamp, FieldValue } = require('firebase-admin/firestore')
+const { getAuth }                             = require('firebase-admin/auth')
 
 initializeApp()
 
@@ -183,3 +184,45 @@ exports.deleteExpiredAnnouncements = onSchedule(
     console.log(`Deleted ${n} expired announcement(s)`)
   },
 )
+
+// ── Delete user ──────────────────────────────────────────────────────────────
+//
+// For a member who signed in with the wrong Google account. Only 'admin' may do it,
+// and not to themselves. Removes the profile, membership, check-ins and the sign-in
+// account itself (otherwise the next sign-in would simply recreate the profile).
+// { uid, preview: true } deletes nothing and returns details for the confirmation dialog.
+
+exports.deleteUser = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in required.')
+  const db = getFirestore()
+  const caller = await db.doc(`user/${request.auth.uid}`).get()
+  if (!(caller.data()?.permissions ?? []).includes('admin'))
+    throw new HttpsError('permission-denied', 'Only admins can delete users.')
+
+  const { uid, preview } = request.data ?? {}
+  if (typeof uid !== 'string' || !uid || uid.length > 128 || uid.includes('/'))
+    throw new HttpsError('invalid-argument', 'Invalid user.')
+  if (uid === request.auth.uid)
+    throw new HttpsError('failed-precondition', 'You cannot delete your own account.')
+
+  const auth = getAuth()
+  const account = await auth.getUser(uid).catch(err => {
+    if (err.code === 'auth/user-not-found') return null
+    throw err
+  })
+
+  if (preview) {
+    const count = await db.collection(`attendance/${uid}/sessions`).count().get()
+    return {
+      checkins:   count.data().count,
+      created:    account?.metadata.creationTime ?? null,
+      lastSignIn: account?.metadata.lastSignInTime ?? null,
+      hasAccount: !!account,
+    }
+  }
+
+  await db.recursiveDelete(db.doc(`attendance/${uid}`))   // the check-ins under it
+  await Promise.all([db.doc(`membership/${uid}`).delete(), db.doc(`user/${uid}`).delete()])
+  if (account) await auth.deleteUser(uid)
+  return { deleted: true }
+})

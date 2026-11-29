@@ -5,8 +5,9 @@
   import { page } from '$app/state'
   import Swal from 'sweetalert2'
   import { AIcon } from 'ace.svelte'
-  import { mdiHome, mdiArrowLeft } from '@mdi/js'
-  import { db } from '$lib/firebase'
+  import { mdiHome, mdiArrowLeft, mdiClose } from '@mdi/js'
+  import { httpsCallable } from 'firebase/functions'
+  import { db, functions } from '$lib/firebase'
   import { userProfile, useProfile } from '$lib/stores'
   import { online } from '$lib/sync'
   import { PERMISSIONS, defaultMembershipExpiry, isMemberOn, dateInputToDate } from '$lib/club'
@@ -31,6 +32,42 @@
   let membership   = $state(null)
   let memberExpiry = $state(defaultMembershipExpiry())
   let savingMember = $state(false)
+
+  // Delete user (admin only, never yourself): a modal shows everything about the account first
+  const canDelete = canGrant && !isSelf
+  let delOpen   = $state(false)
+  let delInfo   = $state(null)    // { checkins, created, lastSignIn, hasAccount } from the server
+  let delError  = $state('')
+  let deleting  = $state(false)
+  const deleteUserFn = httpsCallable(functions, 'deleteUser')
+
+  const fmtWhen = s => s ? new Date(s).toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'
+  const permLabels = () => permissions.map(k => PERMISSIONS.find(p => p.key === k)?.label ?? k).join(', ') || 'None'
+  const memberText = () => !membership ? 'Not a member'
+    : `${isMemberOn(membership) ? 'Active' : 'Expired'} — expires ${fmtExpiry(membership)}`
+
+  async function openDelete() {
+    if (!$online) { Swal.fire('You are offline', 'Reconnect and try again.', 'warning'); return }
+    delOpen = true; delInfo = null; delError = ''
+    try {
+      delInfo = (await deleteUserFn({ uid: profileId, preview: true })).data
+    } catch (err) {
+      delError = err.message
+    }
+  }
+
+  async function confirmDelete() {
+    deleting = true
+    try {
+      await deleteUserFn({ uid: profileId })
+      delOpen = false
+      await Swal.fire({ title: 'User deleted', icon: 'success', timer: 1200, showConfirmButton: false })
+      goto('/users')
+    } catch (err) {
+      delError = err.message
+    }
+    deleting = false
+  }
 
   const fmtExpiry = m => m?.expiresAt?.toDate().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })
   const toInput = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -216,7 +253,67 @@
         {/if}
       </div>
 
+      {#if canDelete}
+        <div class="border-t pt-4 mb-5">
+          <button class="border border-red-300 text-red-500 font-semibold px-3 py-1.5 rounded text-sm hover:bg-red-50" onclick={openDelete}>
+            Delete user…
+          </button>
+          <div class="text-xs text-gray-400 mt-1">For an account someone signed in with by mistake.</div>
+        </div>
+      {/if}
+
       <div class="text-gray-400 font-mono text-xs break-all">ID: {profileId}</div>
     </div>
   {/if}
 </div>
+
+<svelte:window onkeydown={e => { if (e.key === 'Escape' && delOpen && !deleting) delOpen = false }} />
+
+{#if delOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" onclick={e => { if (e.target === e.currentTarget && !deleting) delOpen = false }}>
+    <div class="bg-white rounded shadow-lg w-full max-w-md flex flex-col" style="max-height:90vh" role="dialog" aria-modal="true" aria-labelledby="del-title">
+      <div class="p-4 border-b flex items-center gap-3">
+        <div id="del-title" class="font-bold text-xl grow">Delete this user?</div>
+        <button class="text-gray-500" onclick={() => delOpen = false} disabled={deleting} title="Close" aria-label="Close"><AIcon path={mdiClose} /></button>
+      </div>
+      <div class="p-4 overflow-y-auto text-sm">
+        <p class="text-gray-600 mb-3">Check this is the right account. This can't be undone.</p>
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
+          <dt class="text-gray-500">Name</dt><dd class="font-semibold break-words">{name || '—'}</dd>
+          <dt class="text-gray-500">Email</dt><dd class="break-all">{email || '—'}</dd>
+          <dt class="text-gray-500">Second email</dt><dd class="break-all">{email2 || '—'}</dd>
+          <dt class="text-gray-500">Phone</dt><dd>{phone || '—'}</dd>
+          <dt class="text-gray-500">Permissions</dt><dd>{permLabels()}</dd>
+          <dt class="text-gray-500">Membership</dt><dd>{memberText()}</dd>
+          {#if delInfo}
+            <dt class="text-gray-500">Check-ins</dt><dd data-testid="del-checkins">{delInfo.checkins}</dd>
+            <dt class="text-gray-500">Account created</dt><dd>{fmtWhen(delInfo.created)}</dd>
+            <dt class="text-gray-500">Last signed in</dt><dd>{fmtWhen(delInfo.lastSignIn)}</dd>
+          {:else if !delError}
+            <dt class="text-gray-400 col-span-2">Loading account details…</dt>
+          {/if}
+          <dt class="text-gray-500">User ID</dt><dd class="font-mono text-xs break-all">{profileId}</dd>
+        </dl>
+
+        <div class="mt-4 text-gray-600">
+          Deleting removes their profile{membership ? ', membership' : ''}{delInfo?.checkins ? `, ${delInfo.checkins} check-in${delInfo.checkins === 1 ? '' : 's'}` : ''} and their sign-in.
+          If they sign in with this Google account again, they will start as a new user.
+        </div>
+        {#if delInfo?.checkins}
+          <p class="mt-3 bg-amber-50 border border-amber-200 text-amber-800 rounded px-3 py-2">
+            If these check-ins belong to the member's other account, mark them on that account in Sessions before deleting.
+          </p>
+        {/if}
+        {#if delError}<p class="mt-3 text-red-500">{delError}</p>{/if}
+      </div>
+      <div class="p-4 border-t flex justify-end gap-3">
+        <button class="px-4 py-1.5 rounded border font-semibold text-gray-600" onclick={() => delOpen = false} disabled={deleting}>Cancel</button>
+        <button
+          class="px-4 py-1.5 rounded bg-red-500 text-white font-bold disabled:opacity-50"
+          onclick={confirmDelete} disabled={!delInfo || deleting}
+        >{deleting ? 'Deleting…' : 'Delete user'}</button>
+      </div>
+    </div>
+  </div>
+{/if}

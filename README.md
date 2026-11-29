@@ -19,7 +19,7 @@ SvelteKit (Svelte 5, client-only SPA) + Firebase (Auth, Firestore, Cloud Functio
 | `/announcements/admin` | `announcement` permission | Add, edit and remove announcements, written in markdown with a preview. |
 | `/profile` | members | Your own name, second email and phone. |
 | `/help` | members | Help & FAQ and dev notes. Static: edit the `faqs` / `devNotes` arrays in `src/routes/help/+page.svelte`. |
-| `/users` | `users` or `admin` permission | Member list with search; open a member to edit their details and membership. Holders of `admin` also tick that member's permissions there. |
+| `/users` | `users` or `admin` permission | Member list with search; open a member to edit their details and membership. Holders of `admin` also tick that member's permissions there, and can delete the user (not themselves) after a confirmation that shows all their details. |
 
 ### How check-in works
 
@@ -56,6 +56,10 @@ In **Sessions → attendance**, the rate counts people whose membership was acti
 ### Announcements
 
 - An announcement is shown for **2 months** after it's published. The `deleteExpiredAnnouncements` Cloud Function deletes expired ones every day at 3 am Sydney time; the app hides them from the moment they expire, so the daily timing doesn't matter. The length is `ANNOUNCEMENT_MONTHS` in `src/lib/announcements.js` and `functions/index.js`.
+
+### Deleting a user
+
+For someone who signed in with the wrong Google account. On their profile an admin taps **Delete user…**; the dialog shows their details plus check-in count, account creation and last sign-in (fetched with `deleteUser({ uid, preview: true })`). Confirming calls the `deleteUser` Cloud Function, which removes `user/{uid}`, `membership/{uid}`, every `attendance/{uid}/sessions/*` check-in and the Firebase Auth account. Check-ins are not moved: mark them on the right account in Sessions first.
 - `viewedAnnouncements` on a member's user doc holds the ids they've opened, so viewed/unviewed follows them across devices. When the app loads the list from the server, ids whose announcement no longer exists are removed from it.
 - Scheduled functions need the Blaze plan (already required for the other functions); the first deploy enables Cloud Scheduler.
 
@@ -63,7 +67,7 @@ In **Sessions → attendance**, the rate counts people whose membership was acti
 
 | Permission | Shown as | Allows |
 |---|---|---|
-| `admin` | Admin | Grant and remove any permission, including `admin`, and edit member details. Grants nothing else by itself. |
+| `admin` | Admin | Grant and remove any permission, including `admin`, edit member details, and delete users. Grants nothing else by itself. |
 | `users` | Users | View the member list, edit names, second emails and phones, and set membership expiry dates. |
 | `attendance` | Sessions | Manage sessions, QR codes, club settings and attendance. |
 | `announcement` | Announcements | Publish, edit and remove announcements. |
